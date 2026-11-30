@@ -170,6 +170,10 @@ export default function AdminJobsPanel() {
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
 
+  // Limpieza de PDFs viejos
+  const [cleaning, setCleaning] = useState(false);
+  const [cleanResult, setCleanResult] = useState<string | null>(null);
+
   // Edición de un trabajo existente
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editName, setEditName] = useState('');
@@ -416,6 +420,35 @@ export default function AdminJobsPanel() {
     } finally {
       setSavingEdit(false);
     }
+  };
+
+  const handleCleanOldPdfs = async () => {
+    const cutoffSecs = Date.now() / 1000 - 90 * 24 * 60 * 60;
+    const toClean = jobs.filter(j => (j.createdAt?.seconds ?? 0) < cutoffSecs && j.pdfStoragePath);
+    if (toClean.length === 0) {
+      setCleanResult('No hay PDFs de más de 3 meses para borrar.');
+      return;
+    }
+    if (!window.confirm(`Se van a borrar ${toClean.length} PDF${toClean.length !== 1 ? 's' : ''} de trabajos con más de 3 meses. Los registros se conservan. ¿Continuar?`)) return;
+    setCleaning(true);
+    setCleanResult(null);
+    let deleted = 0;
+    let errors = 0;
+    for (const job of toClean) {
+      try {
+        await deleteObject(ref(storage, job.pdfStoragePath!));
+        await updateDoc(doc(db, 'printJobs', job.id), {
+          pdfUrl: deleteField(),
+          pdfFilename: deleteField(),
+          pdfStoragePath: deleteField(),
+        });
+        deleted++;
+      } catch {
+        errors++;
+      }
+    }
+    setCleanResult(`${deleted} PDF${deleted !== 1 ? 's' : ''} eliminado${deleted !== 1 ? 's' : ''}${errors > 0 ? ` (${errors} no se pudo${errors !== 1 ? 'eron' : ''} borrar)` : '.'}`);
+    setCleaning(false);
   };
 
   // Buscador por nombre del trabajo (cliente).
@@ -925,6 +958,23 @@ export default function AdminJobsPanel() {
           })}
         </div>
       )}
+      {/* ── Mantenimiento: limpiar PDFs viejos ── */}
+      <div style={{ marginTop: '3rem', padding: '1rem 1.25rem', borderRadius: 'var(--radius)', border: '1px solid var(--border)', backgroundColor: 'var(--surface)', display: 'flex', alignItems: 'center', gap: '1rem', flexWrap: 'wrap' }}>
+        <div style={{ flex: 1, minWidth: '200px' }}>
+          <p style={{ margin: 0, fontSize: '0.85rem', fontWeight: 600, color: 'var(--foreground)' }}>Limpiar PDFs viejos</p>
+          <p style={{ margin: '0.15rem 0 0', fontSize: '0.78rem', color: 'var(--text-muted)' }}>Borra los archivos PDF de trabajos con más de 3 meses. Los registros se conservan.</p>
+        </div>
+        {cleanResult && (
+          <span style={{ fontSize: '0.82rem', color: cleanResult.includes('no se pudo') ? '#ef4444' : '#15803d', fontWeight: 500 }}>{cleanResult}</span>
+        )}
+        <button
+          onClick={handleCleanOldPdfs}
+          disabled={cleaning || loading}
+          style={{ padding: '0.5rem 1rem', borderRadius: 'var(--radius)', border: '1px solid rgba(239,68,68,0.4)', backgroundColor: 'rgba(239,68,68,0.07)', color: '#dc2626', fontSize: '0.82rem', fontWeight: 600, cursor: cleaning || loading ? 'not-allowed' : 'pointer', opacity: cleaning || loading ? 0.6 : 1, whiteSpace: 'nowrap' }}
+        >
+          {cleaning ? 'Borrando...' : 'Limpiar PDFs'}
+        </button>
+      </div>
       </>
       )}
 
