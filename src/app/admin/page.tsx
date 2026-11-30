@@ -60,7 +60,7 @@ export default function AdminDirectory() {
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [cleaningPhotos, setCleaningPhotos] = useState(false);
   const [cleanPhotosResult, setCleanPhotosResult] = useState<string | null>(null);
-  const [cleanProgress, setCleanProgress] = useState<{ done: number; total: number } | null>(null);
+  const [cleanProgress, setCleanProgress] = useState<{ done: number; total: number; label: string } | null>(null);
 
   useEffect(() => {
     const q = query(collection(db, 'users'), orderBy('createdAt', 'desc'));
@@ -167,7 +167,7 @@ export default function AdminDirectory() {
     if (!window.confirm(`Se van a borrar las fotos de Storage de ${toClean.length} cliente${toClean.length !== 1 ? 's' : ''} con estado "Pedido Finalizado". Los registros en Firestore se conservan. ¿Continuar?`)) return;
     setCleaningPhotos(true);
     setCleanPhotosResult(null);
-    setCleanProgress({ done: 0, total: toClean.length });
+    setCleanProgress({ done: 0, total: toClean.length, label: 'Buscando fotos, cliente' });
 
     // Fase 1: recolectar rutas desde Firestore (rápido)
     const paths: string[] = [];
@@ -184,7 +184,7 @@ export default function AdminDirectory() {
           }
         }
       } catch { /* ignorar errores por usuario */ }
-      setCleanProgress({ done: i + 1, total: toClean.length });
+      setCleanProgress({ done: i + 1, total: toClean.length, label: 'Buscando fotos, cliente' });
     }
 
     if (paths.length === 0) {
@@ -194,22 +194,33 @@ export default function AdminDirectory() {
       return;
     }
 
-    // Fase 2: borrar en el servidor (Admin SDK, sin restricciones de reglas)
-    setCleanProgress(null);
+    // Fase 2: borrar en el servidor por tandas
+    const BATCH = 100;
+    let deleted = 0, errors = 0, totalBytes = 0;
+    let firstError: string | null = null;
+    setCleanProgress({ done: 0, total: paths.length, label: 'Borrando archivos' });
     try {
-      const idToken = await auth.currentUser?.getIdToken();
-      const res = await fetch('/api/admin/clean-storage', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${idToken}` },
-        body: JSON.stringify({ paths }),
-      });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const { deleted, totalBytes, errors } = await res.json() as { deleted: number; totalBytes: number; errors: number };
+      for (let i = 0; i < paths.length; i += BATCH) {
+        const idToken = await auth.currentUser?.getIdToken();
+        const res = await fetch('/api/admin/clean-storage', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${idToken}` },
+          body: JSON.stringify({ paths: paths.slice(i, i + BATCH) }),
+        });
+        const data = await res.json().catch(() => null) as { deleted: number; totalBytes: number; errors: number; firstError?: string | null; error?: string } | null;
+        if (!res.ok || !data) throw new Error(data?.error || `HTTP ${res.status}`);
+        deleted += data.deleted;
+        totalBytes += data.totalBytes;
+        errors += data.errors;
+        firstError ??= data.firstError ?? null;
+        setCleanProgress({ done: Math.min(i + BATCH, paths.length), total: paths.length, label: 'Borrando archivos' });
+      }
       const mb = (totalBytes / 1024 / 1024).toFixed(1);
-      setCleanPhotosResult(`${deleted} archivo${deleted !== 1 ? 's' : ''} eliminado${deleted !== 1 ? 's' : ''} (${mb} MB liberados)${errors > 0 ? ` — ${errors} no se pudo${errors !== 1 ? 'eron' : ''} borrar` : '.'}`);
+      setCleanPhotosResult(`${deleted} archivo${deleted !== 1 ? 's' : ''} eliminado${deleted !== 1 ? 's' : ''} (${mb} MB liberados)${errors > 0 ? ` — ${errors} con error: ${firstError}` : '.'}`);
     } catch (err) {
       console.error('clean-storage error:', err);
-      setCleanPhotosResult('Error al contactar el servidor. Intentá de nuevo.');
+      const mb = (totalBytes / 1024 / 1024).toFixed(1);
+      setCleanPhotosResult(`Se cortó tras borrar ${deleted} archivos (${mb} MB). Error: ${err instanceof Error ? err.message : String(err)}`);
     }
     setCleaningPhotos(false);
     setCleanProgress(null);
@@ -596,7 +607,7 @@ export default function AdminDirectory() {
           {cleanProgress && (
             <div style={{ marginTop: '0.6rem' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.72rem', color: 'var(--text-muted)', marginBottom: '0.25rem' }}>
-                <span>Procesando cliente {cleanProgress.done} de {cleanProgress.total}...</span>
+                <span>{cleanProgress.label} {cleanProgress.done} de {cleanProgress.total}...</span>
                 <span>{Math.round((cleanProgress.done / cleanProgress.total) * 100)}%</span>
               </div>
               <div style={{ height: '6px', borderRadius: '999px', backgroundColor: 'var(--border)', overflow: 'hidden' }}>
