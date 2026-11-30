@@ -2,8 +2,8 @@
 
 import React, { useEffect, useState } from 'react';
 import { collection, onSnapshot, query, orderBy, doc, updateDoc, deleteDoc, getDocs, Timestamp } from 'firebase/firestore';
-import { ref, deleteObject, getMetadata } from 'firebase/storage';
-import { db, storage } from '@/lib/firebase';
+import { ref, deleteObject } from 'firebase/storage';
+import { db, storage, auth } from '@/lib/firebase';
 import { Search, UserCheck, CheckCircle2, Circle, Folder, Archive, Users, PackageCheck, Sparkles, StickyNote, DollarSign, Clock, Trash2 } from 'lucide-react';
 import Link from 'next/link';
 
@@ -168,37 +168,49 @@ export default function AdminDirectory() {
     setCleaningPhotos(true);
     setCleanPhotosResult(null);
     setCleanProgress({ done: 0, total: toClean.length });
-    let deletedFiles = 0, errors = 0, totalBytes = 0;
+
+    // Fase 1: recolectar rutas desde Firestore (rápido)
+    const paths: string[] = [];
     for (let i = 0; i < toClean.length; i++) {
       const user = toClean[i];
       try {
         const colsSnap = await getDocs(collection(db, `users/${user.id}/collections`));
-        // Recolectar todas las ops de borrado del usuario y ejecutarlas en paralelo
-        const ops: Promise<void>[] = [];
         for (const colDoc of colsSnap.docs) {
           const photosSnap = await getDocs(collection(db, `users/${user.id}/collections/${colDoc.id}/photos`));
           for (const p of photosSnap.docs) {
             const pd = p.data();
-            ops.push((async () => {
-              const mainRef = ref(storage, `users/${user.id}/${colDoc.id}/${p.id}-${pd.filename}`);
-              const meta = await getMetadata(mainRef).catch(() => null);
-              if (meta?.size) totalBytes += meta.size;
-              await deleteObject(mainRef).then(() => { deletedFiles++; }).catch(() => {});
-              if (pd.thumbStoragePath) {
-                const thumbRef = ref(storage, pd.thumbStoragePath as string);
-                const thumbMeta = await getMetadata(thumbRef).catch(() => null);
-                if (thumbMeta?.size) totalBytes += thumbMeta.size;
-                await deleteObject(thumbRef).then(() => { deletedFiles++; }).catch(() => {});
-              }
-            })());
+            if (pd.filename) paths.push(`users/${user.id}/${colDoc.id}/${p.id}-${pd.filename}`);
+            if (pd.thumbStoragePath) paths.push(pd.thumbStoragePath as string);
           }
         }
-        await Promise.allSettled(ops);
-      } catch { errors++; }
+      } catch { /* ignorar errores por usuario */ }
       setCleanProgress({ done: i + 1, total: toClean.length });
     }
-    const mb = (totalBytes / 1024 / 1024).toFixed(1);
-    setCleanPhotosResult(`${deletedFiles} archivo${deletedFiles !== 1 ? 's' : ''} eliminado${deletedFiles !== 1 ? 's' : ''} (${mb} MB liberados)${errors > 0 ? ` — ${errors} cliente${errors !== 1 ? 's' : ''} con error` : '.'}`);
+
+    if (paths.length === 0) {
+      setCleanPhotosResult('No se encontraron archivos para borrar.');
+      setCleaningPhotos(false);
+      setCleanProgress(null);
+      return;
+    }
+
+    // Fase 2: borrar en el servidor (Admin SDK, sin restricciones de reglas)
+    setCleanProgress(null);
+    try {
+      const idToken = await auth.currentUser?.getIdToken();
+      const res = await fetch('/api/admin/clean-storage', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${idToken}` },
+        body: JSON.stringify({ paths }),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const { deleted, totalBytes, errors } = await res.json() as { deleted: number; totalBytes: number; errors: number };
+      const mb = (totalBytes / 1024 / 1024).toFixed(1);
+      setCleanPhotosResult(`${deleted} archivo${deleted !== 1 ? 's' : ''} eliminado${deleted !== 1 ? 's' : ''} (${mb} MB liberados)${errors > 0 ? ` — ${errors} no se pudo${errors !== 1 ? 'eron' : ''} borrar` : '.'}`);
+    } catch (err) {
+      console.error('clean-storage error:', err);
+      setCleanPhotosResult('Error al contactar el servidor. Intentá de nuevo.');
+    }
     setCleaningPhotos(false);
     setCleanProgress(null);
   };
