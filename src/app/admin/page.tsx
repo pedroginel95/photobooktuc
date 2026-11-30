@@ -60,6 +60,7 @@ export default function AdminDirectory() {
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [cleaningPhotos, setCleaningPhotos] = useState(false);
   const [cleanPhotosResult, setCleanPhotosResult] = useState<string | null>(null);
+  const [cleanProgress, setCleanProgress] = useState<{ done: number; total: number } | null>(null);
 
   useEffect(() => {
     const q = query(collection(db, 'users'), orderBy('createdAt', 'desc'));
@@ -166,31 +167,40 @@ export default function AdminDirectory() {
     if (!window.confirm(`Se van a borrar las fotos de Storage de ${toClean.length} cliente${toClean.length !== 1 ? 's' : ''} con estado "Pedido Finalizado". Los registros en Firestore se conservan. ¿Continuar?`)) return;
     setCleaningPhotos(true);
     setCleanPhotosResult(null);
+    setCleanProgress({ done: 0, total: toClean.length });
     let deletedFiles = 0, errors = 0, totalBytes = 0;
-    for (const user of toClean) {
+    for (let i = 0; i < toClean.length; i++) {
+      const user = toClean[i];
       try {
         const colsSnap = await getDocs(collection(db, `users/${user.id}/collections`));
+        // Recolectar todas las ops de borrado del usuario y ejecutarlas en paralelo
+        const ops: Promise<void>[] = [];
         for (const colDoc of colsSnap.docs) {
           const photosSnap = await getDocs(collection(db, `users/${user.id}/collections/${colDoc.id}/photos`));
           for (const p of photosSnap.docs) {
             const pd = p.data();
-            const mainRef = ref(storage, `users/${user.id}/${colDoc.id}/${p.id}-${pd.filename}`);
-            const meta = await getMetadata(mainRef).catch(() => null);
-            if (meta?.size) totalBytes += meta.size;
-            try { await deleteObject(mainRef); deletedFiles++; } catch {}
-            if (pd.thumbStoragePath) {
-              const thumbRef = ref(storage, pd.thumbStoragePath as string);
-              const thumbMeta = await getMetadata(thumbRef).catch(() => null);
-              if (thumbMeta?.size) totalBytes += thumbMeta.size;
-              try { await deleteObject(thumbRef); deletedFiles++; } catch {}
-            }
+            ops.push((async () => {
+              const mainRef = ref(storage, `users/${user.id}/${colDoc.id}/${p.id}-${pd.filename}`);
+              const meta = await getMetadata(mainRef).catch(() => null);
+              if (meta?.size) totalBytes += meta.size;
+              await deleteObject(mainRef).then(() => { deletedFiles++; }).catch(() => {});
+              if (pd.thumbStoragePath) {
+                const thumbRef = ref(storage, pd.thumbStoragePath as string);
+                const thumbMeta = await getMetadata(thumbRef).catch(() => null);
+                if (thumbMeta?.size) totalBytes += thumbMeta.size;
+                await deleteObject(thumbRef).then(() => { deletedFiles++; }).catch(() => {});
+              }
+            })());
           }
         }
+        await Promise.allSettled(ops);
       } catch { errors++; }
+      setCleanProgress({ done: i + 1, total: toClean.length });
     }
     const mb = (totalBytes / 1024 / 1024).toFixed(1);
     setCleanPhotosResult(`${deletedFiles} archivo${deletedFiles !== 1 ? 's' : ''} eliminado${deletedFiles !== 1 ? 's' : ''} (${mb} MB liberados)${errors > 0 ? ` — ${errors} cliente${errors !== 1 ? 's' : ''} con error` : '.'}`);
     setCleaningPhotos(false);
+    setCleanProgress(null);
   };
 
   const matchesSearch = (user: UserData) => {
@@ -571,6 +581,17 @@ export default function AdminDirectory() {
         <div style={{ flex: 1, minWidth: '200px' }}>
           <p style={{ margin: 0, fontSize: '0.85rem', fontWeight: 600, color: 'var(--foreground)' }}>Limpiar fotos de finalizados</p>
           <p style={{ margin: '0.15rem 0 0', fontSize: '0.78rem', color: 'var(--text-muted)' }}>Borra las fotos de Storage de clientes con estado "Pedido Finalizado". Los registros se conservan.</p>
+          {cleanProgress && (
+            <div style={{ marginTop: '0.6rem' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.72rem', color: 'var(--text-muted)', marginBottom: '0.25rem' }}>
+                <span>Procesando cliente {cleanProgress.done} de {cleanProgress.total}...</span>
+                <span>{Math.round((cleanProgress.done / cleanProgress.total) * 100)}%</span>
+              </div>
+              <div style={{ height: '6px', borderRadius: '999px', backgroundColor: 'var(--border)', overflow: 'hidden' }}>
+                <div style={{ height: '100%', borderRadius: '999px', backgroundColor: 'var(--primary)', width: `${(cleanProgress.done / cleanProgress.total) * 100}%`, transition: 'width 0.3s ease' }} />
+              </div>
+            </div>
+          )}
         </div>
         {cleanPhotosResult && (
           <span style={{ fontSize: '0.82rem', color: cleanPhotosResult.includes('error') ? '#ef4444' : '#15803d', fontWeight: 500 }}>{cleanPhotosResult}</span>
