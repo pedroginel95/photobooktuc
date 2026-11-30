@@ -58,6 +58,8 @@ export default function AdminDirectory() {
   const [activeTab, setActiveTab] = useState<'directory' | 'archived'>('directory');
   const [togglingId, setTogglingId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [cleaningPhotos, setCleaningPhotos] = useState(false);
+  const [cleanPhotosResult, setCleanPhotosResult] = useState<string | null>(null);
 
   useEffect(() => {
     const q = query(collection(db, 'users'), orderBy('createdAt', 'desc'));
@@ -153,6 +155,33 @@ export default function AdminDirectory() {
     } finally {
       setDeletingId(null);
     }
+  };
+
+  const handleCleanOldPhotos = async () => {
+    const toClean = users.filter(u => u.clientStatus === 'finalized');
+    if (toClean.length === 0) {
+      setCleanPhotosResult('No hay clientes Finalizados con fotos para limpiar.');
+      return;
+    }
+    if (!window.confirm(`Se van a borrar las fotos de Storage de ${toClean.length} cliente${toClean.length !== 1 ? 's' : ''} con estado "Pedido Finalizado". Los registros en Firestore se conservan. ¿Continuar?`)) return;
+    setCleaningPhotos(true);
+    setCleanPhotosResult(null);
+    let deletedFiles = 0, errors = 0;
+    for (const user of toClean) {
+      try {
+        const colsSnap = await getDocs(collection(db, `users/${user.id}/collections`));
+        for (const colDoc of colsSnap.docs) {
+          const photosSnap = await getDocs(collection(db, `users/${user.id}/collections/${colDoc.id}/photos`));
+          for (const p of photosSnap.docs) {
+            const pd = p.data();
+            try { await deleteObject(ref(storage, `users/${user.id}/${colDoc.id}/${p.id}-${pd.filename}`)); deletedFiles++; } catch {}
+            if (pd.thumbStoragePath) { try { await deleteObject(ref(storage, pd.thumbStoragePath as string)); deletedFiles++; } catch {} }
+          }
+        }
+      } catch { errors++; }
+    }
+    setCleanPhotosResult(`${deletedFiles} archivo${deletedFiles !== 1 ? 's' : ''} eliminado${deletedFiles !== 1 ? 's' : ''}${errors > 0 ? ` (${errors} cliente${errors !== 1 ? 's' : ''} con error)` : '.'}`);
+    setCleaningPhotos(false);
   };
 
   const matchesSearch = (user: UserData) => {
@@ -525,6 +554,24 @@ export default function AdminDirectory() {
               {archivedUsers.length}
             </span>
           )}
+        </button>
+      </div>
+
+      {/* Mantenimiento: limpiar fotos de clientes finalizados */}
+      <div style={{ marginBottom: '1.75rem', padding: '0.85rem 1.1rem', borderRadius: 'var(--radius)', border: '1px solid var(--border)', backgroundColor: 'var(--surface)', display: 'flex', alignItems: 'center', gap: '1rem', flexWrap: 'wrap' }}>
+        <div style={{ flex: 1, minWidth: '200px' }}>
+          <p style={{ margin: 0, fontSize: '0.85rem', fontWeight: 600, color: 'var(--foreground)' }}>Limpiar fotos de finalizados</p>
+          <p style={{ margin: '0.15rem 0 0', fontSize: '0.78rem', color: 'var(--text-muted)' }}>Borra las fotos de Storage de clientes con estado "Pedido Finalizado". Los registros se conservan.</p>
+        </div>
+        {cleanPhotosResult && (
+          <span style={{ fontSize: '0.82rem', color: cleanPhotosResult.includes('error') ? '#ef4444' : '#15803d', fontWeight: 500 }}>{cleanPhotosResult}</span>
+        )}
+        <button
+          onClick={handleCleanOldPhotos}
+          disabled={cleaningPhotos || loading}
+          style={{ padding: '0.5rem 1rem', borderRadius: 'var(--radius)', border: '1px solid rgba(239,68,68,0.4)', backgroundColor: 'rgba(239,68,68,0.07)', color: '#dc2626', fontSize: '0.82rem', fontWeight: 600, cursor: cleaningPhotos || loading ? 'not-allowed' : 'pointer', opacity: cleaningPhotos || loading ? 0.6 : 1, whiteSpace: 'nowrap' }}
+        >
+          {cleaningPhotos ? 'Borrando...' : 'Limpiar fotos'}
         </button>
       </div>
 
