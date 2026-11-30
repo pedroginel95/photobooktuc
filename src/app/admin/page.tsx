@@ -2,7 +2,7 @@
 
 import React, { useEffect, useState } from 'react';
 import { collection, onSnapshot, query, orderBy, doc, updateDoc, deleteDoc, getDocs, Timestamp } from 'firebase/firestore';
-import { ref, deleteObject } from 'firebase/storage';
+import { ref, deleteObject, getMetadata } from 'firebase/storage';
 import { db, storage } from '@/lib/firebase';
 import { Search, UserCheck, CheckCircle2, Circle, Folder, Archive, Users, PackageCheck, Sparkles, StickyNote, DollarSign, Clock, Trash2 } from 'lucide-react';
 import Link from 'next/link';
@@ -166,7 +166,7 @@ export default function AdminDirectory() {
     if (!window.confirm(`Se van a borrar las fotos de Storage de ${toClean.length} cliente${toClean.length !== 1 ? 's' : ''} con estado "Pedido Finalizado". Los registros en Firestore se conservan. ¿Continuar?`)) return;
     setCleaningPhotos(true);
     setCleanPhotosResult(null);
-    let deletedFiles = 0, errors = 0;
+    let deletedFiles = 0, errors = 0, totalBytes = 0;
     for (const user of toClean) {
       try {
         const colsSnap = await getDocs(collection(db, `users/${user.id}/collections`));
@@ -174,13 +174,22 @@ export default function AdminDirectory() {
           const photosSnap = await getDocs(collection(db, `users/${user.id}/collections/${colDoc.id}/photos`));
           for (const p of photosSnap.docs) {
             const pd = p.data();
-            try { await deleteObject(ref(storage, `users/${user.id}/${colDoc.id}/${p.id}-${pd.filename}`)); deletedFiles++; } catch {}
-            if (pd.thumbStoragePath) { try { await deleteObject(ref(storage, pd.thumbStoragePath as string)); deletedFiles++; } catch {} }
+            const mainRef = ref(storage, `users/${user.id}/${colDoc.id}/${p.id}-${pd.filename}`);
+            const meta = await getMetadata(mainRef).catch(() => null);
+            if (meta?.size) totalBytes += meta.size;
+            try { await deleteObject(mainRef); deletedFiles++; } catch {}
+            if (pd.thumbStoragePath) {
+              const thumbRef = ref(storage, pd.thumbStoragePath as string);
+              const thumbMeta = await getMetadata(thumbRef).catch(() => null);
+              if (thumbMeta?.size) totalBytes += thumbMeta.size;
+              try { await deleteObject(thumbRef); deletedFiles++; } catch {}
+            }
           }
         }
       } catch { errors++; }
     }
-    setCleanPhotosResult(`${deletedFiles} archivo${deletedFiles !== 1 ? 's' : ''} eliminado${deletedFiles !== 1 ? 's' : ''}${errors > 0 ? ` (${errors} cliente${errors !== 1 ? 's' : ''} con error)` : '.'}`);
+    const mb = (totalBytes / 1024 / 1024).toFixed(1);
+    setCleanPhotosResult(`${deletedFiles} archivo${deletedFiles !== 1 ? 's' : ''} eliminado${deletedFiles !== 1 ? 's' : ''} (${mb} MB liberados)${errors > 0 ? ` — ${errors} cliente${errors !== 1 ? 's' : ''} con error` : '.'}`);
     setCleaningPhotos(false);
   };
 

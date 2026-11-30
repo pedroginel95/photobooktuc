@@ -5,7 +5,7 @@ import {
   collection, onSnapshot, query, orderBy,
   doc, setDoc, deleteDoc, updateDoc, deleteField, Timestamp
 } from 'firebase/firestore';
-import { ref, uploadBytesResumable, getDownloadURL, deleteObject } from 'firebase/storage';
+import { ref, uploadBytesResumable, getDownloadURL, deleteObject, getMetadata } from 'firebase/storage';
 import { db, storage } from '@/lib/firebase';
 import Link from 'next/link';
 import {
@@ -434,9 +434,13 @@ export default function AdminJobsPanel() {
     setCleanResult(null);
     let deleted = 0;
     let errors = 0;
+    let totalBytes = 0;
     for (const job of toClean) {
       try {
-        await deleteObject(ref(storage, job.pdfStoragePath!));
+        const fileRef = ref(storage, job.pdfStoragePath!);
+        const meta = await getMetadata(fileRef).catch(() => null);
+        if (meta?.size) totalBytes += meta.size;
+        await deleteObject(fileRef);
         await updateDoc(doc(db, 'printJobs', job.id), {
           pdfUrl: deleteField(),
           pdfFilename: deleteField(),
@@ -447,7 +451,8 @@ export default function AdminJobsPanel() {
         errors++;
       }
     }
-    setCleanResult(`${deleted} PDF${deleted !== 1 ? 's' : ''} eliminado${deleted !== 1 ? 's' : ''}${errors > 0 ? ` (${errors} no se pudo${errors !== 1 ? 'eron' : ''} borrar)` : '.'}`);
+    const mb = (totalBytes / 1024 / 1024).toFixed(1);
+    setCleanResult(`${deleted} PDF${deleted !== 1 ? 's' : ''} eliminado${deleted !== 1 ? 's' : ''} (${mb} MB liberados)${errors > 0 ? ` — ${errors} no se pudo${errors !== 1 ? 'eron' : ''} borrar` : '.'}`);
     setCleaning(false);
   };
 
