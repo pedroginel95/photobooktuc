@@ -133,7 +133,7 @@ export default function CollectionPage({ params }: { params: Promise<{ id: strin
 
     const q = query(
       collection(db, `users/${user.uid}/collections/${collectionId}/photos`),
-      orderBy('createdAt', 'desc')
+      orderBy('createdAt', 'asc')
     );
 
     const unsubscribe = onSnapshot(q, (snapshot) => {
@@ -162,7 +162,9 @@ export default function CollectionPage({ params }: { params: Promise<{ id: strin
   };
 
   // Sube UN archivo de punta a punta. Lanza si falla, para poder contarlo.
-  const uploadOne = async (uid: string, file: File, tempId: string) => {
+  // orderMs fija el orden de selección (no el de finalización) para que
+  // queden en el mismo orden en que las eligió el cliente.
+  const uploadOne = async (uid: string, file: File, tempId: string, orderMs: number) => {
     const isHeic = file.name.toLowerCase().endsWith('.heic') || file.name.toLowerCase().endsWith('.heif') || file.type === 'image/heic' || file.type === 'image/heif';
     // Nombre final: si es HEIC lo guardamos como .jpg
     const filename = isHeic ? file.name.replace(/\.(heic|heif)$/i, '.jpg') : file.name;
@@ -218,7 +220,7 @@ export default function CollectionPage({ params }: { params: Promise<{ id: strin
         url: downloadURL,
         thumbUrl,
         thumbStoragePath,
-        createdAt: Timestamp.now()
+        createdAt: Timestamp.fromMillis(orderMs)
       });
 
       setTimeout(() => {
@@ -248,6 +250,8 @@ export default function CollectionPage({ params }: { params: Promise<{ id: strin
     const items = files.map((file, idx) => ({
       file,
       tempId: `${batchTs}-${idx}-${Math.random().toString(36).slice(2, 12)}`,
+      // Orden de selección: primera foto = createdAt más chico = arriba.
+      orderMs: batchTs + idx,
     }));
 
     // Cola con concurrencia limitada: varios "workers" toman de a un archivo.
@@ -255,9 +259,9 @@ export default function CollectionPage({ params }: { params: Promise<{ id: strin
     let failed = 0;
     const worker = async () => {
       while (cursor < items.length) {
-        const { file, tempId } = items[cursor++];
+        const { file, tempId, orderMs } = items[cursor++];
         try {
-          await uploadOne(uid, file, tempId);
+          await uploadOne(uid, file, tempId, orderMs);
         } catch {
           failed++;
         }

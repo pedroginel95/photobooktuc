@@ -105,7 +105,7 @@ export default function ClientDetail({ params }: { params: Promise<{ uid: string
         const cols: CollectionData[] = [];
 
         for (const d of querySnapshot.docs) {
-          const photosQ = query(collection(db, `users/${uid}/collections/${d.id}/photos`), orderBy('createdAt', 'desc'));
+          const photosQ = query(collection(db, `users/${uid}/collections/${d.id}/photos`), orderBy('createdAt', 'asc'));
           const pSnap = await getDocs(photosQ);
           const pList: PhotoData[] = [];
 
