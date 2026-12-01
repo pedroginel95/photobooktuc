@@ -857,6 +857,25 @@ export default function CollectionPage({ params }: { params: Promise<{ id: strin
                     <span>No disponible</span>
                   </div>
 
+                  {/* Número de posición de la foto (como en la vista admin) */}
+                  {!sortMode && (
+                    <span style={{
+                      position: 'absolute',
+                      top: '0.4rem',
+                      left: '0.4rem',
+                      backgroundColor: 'rgba(0,0,0,0.6)',
+                      color: 'white',
+                      fontSize: '0.7rem',
+                      fontWeight: 600,
+                      padding: '0.15rem 0.45rem',
+                      borderRadius: '999px',
+                      backdropFilter: 'blur(2px)',
+                      pointerEvents: 'none',
+                    }}>
+                      {String(idx + 1).padStart(String(orderedPhotos.length).length, '0')}
+                    </span>
+                  )}
+
                   {/* Overlay modo seleccionar */}
                   {selectMode && (
                     <>
